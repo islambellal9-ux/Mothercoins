@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import re
+import signal
 import sys
 import time
 from dataclasses import dataclass
@@ -753,17 +754,38 @@ async def post_shutdown(app: Application):
         await _health_runner.cleanup()
 
 
-def main():
-    if not TOKEN:
-        sys.exit("ضع TELEGRAM_BOT_TOKEN في متغيرات البيئة.")
-    app = (Application.builder().token(TOKEN)
-           .post_init(post_init).post_shutdown(post_shutdown).build())
+async def main_async():
+    app = Application.builder().token(TOKEN).build()
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("stop", cmd_stop))
     app.add_handler(CommandHandler("status", cmd_status))
     app.add_handler(CommandHandler("scan_now", cmd_scan_now))
     app.add_error_handler(on_error)
-    app.run_polling(drop_pending_updates=True)
+
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, stop.set)
+        except NotImplementedError:
+            pass
+
+    await app.initialize()
+    await post_init(app)
+    await app.start()
+    await app.updater.start_polling(drop_pending_updates=True)
+    log.info("البوت يعمل.")
+    await stop.wait()
+    await app.updater.stop()
+    await app.stop()
+    await post_shutdown(app)
+    await app.shutdown()
+
+
+def main():
+    if not TOKEN:
+        sys.exit("ضع TELEGRAM_BOT_TOKEN في متغيرات البيئة.")
+    asyncio.run(main_async())
 
 
 if __name__ == "__main__":
